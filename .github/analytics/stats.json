@@ -7498,10 +7498,38 @@
           "vizitatori_unici": 1
         }
       ]
+    },
+    "2026-12-10": {
+      "stars": 26,
+      "forks": 5,
+      "watchers": 2,
+      "open_issues": 1,
+      "referrers": [
+        {
+          "sursa": "Google",
+          "vizite": 8,
+          "vizitatori_unici": 6
+        },
+        {
+          "sursa": "github.com",
+          "vizite": 8,
+          "vizitatori_unici": 6
+        },
+        {
+          "sursa": "kagi.com",
+          "vizite": 2,
+          "vizitatori_unici": 1
+        },
+        {
+          "sursa": "facebook.com",
+          "vizite": 1,
+          "vizitatori_unici": 1
+        }
+      ]
     }
   },
   "releases": {
-    "1.6.1": 5,
+    "1.6.1": 6,
     "1.6.0": 5,
     "1.5.6": 5,
     "1.5.5": 6,
@@ -7516,5 +7544,5 @@
     "1.1.0": 6,
     "1.0.0": 6
   },
-  "ultima_actualizare": "2026-12-09T20:29:55Z"
+  "ultima_actualizare": "2026-12-10T22:19:35Z"
 }
