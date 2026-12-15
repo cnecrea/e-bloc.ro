@@ -128,6 +128,9 @@ class EblocButton(CoordinatorEntity[EblocCoordinator], ButtonEntity):
             "Trimitere refuzată | %s | %s | rezultat: %s | %s",
             self._where(), ce, result.get("result", "fără rezultat"), motiv,
         )
+        if self.coordinator.api_client.reauth_required and self.coordinator.config_entry:
+            # Sesiunea a expirat între două actualizări, iar contul cere codul trimis pe email
+            self.coordinator.config_entry.async_start_reauth(self.hass)
         raise EblocActionError(f"e-bloc.ro nu a acceptat {ce}: {motiv}.", motiv)
 
     def _ap_number(self) -> Any:

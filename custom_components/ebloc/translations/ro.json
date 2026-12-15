@@ -9,15 +9,40 @@
           "password": "Parolă",
           "update_interval": "Interval actualizare (secunde, minim 43200 = 12h)"
         }
+      },
+      "two_factor": {
+        "title": "Codul de verificare",
+        "description": "e-bloc.ro a trimis un cod de verificare la adresa {email}. Introduceți codul din cel mai recent email.",
+        "data": {
+          "code": "Cod de verificare",
+          "resend": "Trimite un cod nou"
+        },
+        "data_description": {
+          "resend": "Bifați dacă nu ați primit codul sau dacă a expirat, apoi folosiți codul din noul email."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reautentificare E-bloc",
+        "description": "Sesiunea contului {email} a expirat sau parola nu mai este acceptată, iar actualizările s-au oprit. Dacă folosiți autentificarea în doi pași, e-bloc.ro va trimite un cod de verificare pe email.",
+        "data": {
+          "password": "Parolă"
+        },
+        "data_description": {
+          "password": "Lăsați câmpul gol dacă parola nu s-a schimbat."
+        }
       }
     },
     "error": {
       "auth_failed": "Autentificare eșuată. Verificați email-ul și parola.",
       "autodiscover_failed": "Nu s-au putut descoperi asociațiile. Încercați din nou.",
-      "no_apartments": "Nu s-au găsit apartamente asociate contului."
+      "no_apartments": "Nu s-au găsit apartamente asociate contului.",
+      "cannot_connect": "e-bloc.ro nu a putut finaliza cererea. Încercați din nou peste câteva minute; motivul este în jurnalul Home Assistant.",
+      "code_empty": "Introduceți codul de verificare primit pe email.",
+      "code_invalid": "Codul de verificare este greșit sau a expirat."
     },
     "abort": {
-      "already_configured": "Acest cont este deja configurat."
+      "already_configured": "Acest cont este deja configurat.",
+      "reauth_successful": "Reautentificarea a reușit."
     }
   },
   "issues": {
@@ -56,6 +81,17 @@
           "password": "Parolă",
           "update_interval": "Interval actualizare (secunde)"
         }
+      },
+      "two_factor": {
+        "title": "Codul de verificare",
+        "description": "e-bloc.ro a trimis un cod de verificare la adresa {email}. Introduceți codul din cel mai recent email.",
+        "data": {
+          "code": "Cod de verificare",
+          "resend": "Trimite un cod nou"
+        },
+        "data_description": {
+          "resend": "Bifați dacă nu ați primit codul sau dacă a expirat, apoi folosiți codul din noul email."
+        }
       }
     },
     "error": {
@@ -68,7 +104,11 @@
       "license_fingerprint_mismatch": "Activarea nu a putut fi confirmată pentru această instanță. Încearcă din nou; dacă mesajul se repetă, folosește formularul „Problemă licență”.",
       "license_network_error": "Serverul de licențe nu poate fi contactat. Verifică dacă Home Assistant are acces la internet și încearcă din nou.",
       "license_server_error": "Serverul de licențe nu a putut verifica cheia acum. Încearcă din nou peste câteva minute.",
-      "already_configured": "Acest cont e-bloc este deja configurat."
+      "already_configured": "Acest cont e-bloc este deja configurat.",
+      "cannot_connect": "e-bloc.ro nu a putut finaliza cererea. Încercați din nou peste câteva minute; motivul este în jurnalul Home Assistant.",
+      "code_empty": "Introduceți codul de verificare primit pe email.",
+      "code_invalid": "Codul de verificare este greșit sau a expirat.",
+      "no_apartments": "Nu s-au găsit apartamente asociate contului."
     }
   }
 }

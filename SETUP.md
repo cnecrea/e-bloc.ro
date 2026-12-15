@@ -36,6 +36,7 @@
    - **Parolă**: parola contului.
    - **Interval actualizare** (opțional): implicit 43200 secunde (12 ore). Acceptă valori între 43200 (12h) și 86400 (24h).
 4. Click **Submit**.
+5. Dacă folosiți **autentificarea în doi pași**, e-bloc.ro trimite un cod de verificare pe adresa de email a contului. Introduceți codul în formular. Dacă nu l-ați primit, bifați **Trimite un cod nou**.
 
 Integrarea va:
 - Autentifica contul la serverul e-bloc.ro.

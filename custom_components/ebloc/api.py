@@ -1,11 +1,18 @@
 """Client asincron pentru API-ul e-bloc.ro (cel folosit de aplicația Android).
 
-Fluxul este cel al aplicației e-bloc.ro v9.12:
+Fluxul este cel al aplicației e-bloc.ro v9.38:
   1. IP-ul public (XiGetRealIp.php), trimis ca ip_public la AppLogin și la AppGetInfo
-  2. AppLogin.php → session_id + id_user
-  3. AppGetInfo.php → asociații + drepturi de acces, separat pentru fiecare asociație
-  4. AppHomeGetAp.php (per asociație) → apartamente, luna curentă, perioada de citire
-  5. restul endpoint-urilor primesc session_id + id_asoc [+ id_ap] [+ luna]
+  2. AppLogin.php → „ok": session_id + id_user; „ok_2fa": session_id provizoriu, iar e-bloc.ro
+     trimite pe email un cod de verificare
+  3. doar la „ok_2fa": AppLogin2FA.php (session_id provizoriu + codul) → 2fa_key
+  4. AppGetInfo.php → asociații + drepturi de acces, separat pentru fiecare asociație
+  5. AppHomeGetAp.php (per asociație) → apartamente, luna curentă, perioada de citire
+  6. restul endpoint-urilor primesc session_id + 2fa_key + id_asoc [+ id_ap] [+ luna]
+
+Autentificarea în doi pași: fiecare AppLogin trimite un cod nou pe email, deci la un cont care o
+folosește clientul nu se autentifică niciodată singur. Când sesiunea expiră, `reauth_required`
+devine True, iar Home Assistant cere utilizatorului reautentificarea. Fără 2fa_key, serverul
+răspunde „nologin" la orice cerere a unui astfel de cont.
 
 Fiecare răspuns are câmpul „result": „ok" sau „empty" înseamnă date valide; „nologin"
 înseamnă sesiune expirată — sau o pagină la care asociația nu are drept, motiv pentru
@@ -49,18 +56,27 @@ RESULT_OK = ("ok", "empty")
 # Rezultatele puse de client când solicitarea nu a primit un răspuns utilizabil
 RESULT_FAILED = ("HTTP_ERROR", "TIMEOUT", "NETWORK_ERROR", "INVALID")
 
-# Motivele refuzului la autentificare (Constants.RESPONSE_STATUS_* din aplicație)
+# Motivele refuzului la autentificare (cum le tratează LoginActivity din aplicație)
 _LOGIN_FAILURES = {
+    "ok_2fa": "contul cere codul de verificare trimis pe email",
     "nok_user": "contul nu există",
     "nok_pass": "parola este greșită",
     "nok_nopass": "contul nu are parolă (a fost creat prin Google, Facebook sau Apple)",
-    "nok": "datele de autentificare nu sunt corecte",
+    "nok": "serverul e-bloc.ro a întâmpinat o eroare internă",
     "lock": "contul este blocat temporar",
     "old": "serverul nu mai acceptă versiunea de aplicație trimisă",
     "expired": "contul a expirat",
 }
 
-# Clasele de caractere din PasswordValidator (aplicația v9.12)
+# Refuzurile pe care doar utilizatorul le poate rezolva: nu se reîncearcă în fundal
+# (fiecare încercare ar trimite un cod nou pe email sau ar repeta o parolă greșită)
+CREDENTIAL_FAILURES = ("nok_user", "nok_pass", "nok_nopass")
+_REAUTH_RESULTS = ("ok_2fa", *CREDENTIAL_FAILURES)
+
+# Mesajele scurte trimise de server cu HTTP 403 (aplicația le afișează ca atare)
+_SERVER_MESSAGE_MAX = 150
+
+# Clasele de caractere din PasswordValidator (aplicația v9.38)
 _PASS_CLASSES = (
     "abcdefghijklmnopqrstuvwxyz",
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
@@ -139,6 +155,16 @@ class EblocApiClient:
 
         self._session_id: str | None = None
         self._id_user: int | None = None
+        # Cheia primită după codul de verificare; însoțește fiecare cerere (goală fără 2FA)
+        self._two_factor_key = ""
+        # Contul folosește autentificarea în doi pași (aflat din răspunsul la AppLogin)
+        self._two_factor = False
+        # Sesiunea provizorie dintre AppLogin („ok_2fa") și AppLogin2FA
+        self._pending_session: str | None = None
+        # Rezultatul ultimei autentificări („ok", „ok_2fa", „nok_pass", ...)
+        self.login_result = ""
+        # Sesiunea nu poate fi refăcută fără utilizator (cod pe email sau parolă schimbată)
+        self.reauth_required = False
         # Motivul ultimului eșec de autentificare / citire a contului (pentru UpdateFailed)
         self.last_error = ""
         # Probleme la citirea apartamentelor (le preia raportul actualizării)
@@ -202,6 +228,15 @@ class EblocApiClient:
     def is_authenticated(self) -> bool:
         return self._session_id is not None
 
+    @property
+    def two_factor(self) -> bool:
+        """Contul cere un cod trimis pe email la fiecare autentificare."""
+        return self._two_factor
+
+    @property
+    def two_factor_key(self) -> str:
+        return self._two_factor_key
+
     def has_access(self, page: str, id_asoc: Any) -> bool:
         """Dreptul pe pagină pentru asociația dată (ca AppUtils.get*Page din aplicație)."""
         return str(id_asoc) in self._access_by_asoc.get(page, {})
@@ -259,7 +294,10 @@ class EblocApiClient:
             ) as resp:
                 http_status = resp.status
                 if resp.status >= 400:
-                    data: Any = {"result": "HTTP_ERROR", "error": f"serverul a răspuns cu HTTP {resp.status}"}
+                    data: Any = {
+                        "result": "HTTP_ERROR",
+                        "error": await self._server_message(resp) or f"serverul a răspuns cu HTTP {resp.status}",
+                    }
                 else:
                     data = await resp.json(content_type=None)
         except TimeoutError:
@@ -297,8 +335,18 @@ class EblocApiClient:
         _LOGGER.debug(" | ".join(fields))
         return data
 
+    @staticmethod
+    async def _server_message(resp: aiohttp.ClientResponse) -> str:
+        """Mesajul pentru utilizator trimis cu HTTP 403 (text scurt), ca în aplicație."""
+        if resp.status != 403:
+            return ""
+        text = (await resp.text(errors="replace")).strip()
+        return text if len(text) < _SERVER_MESSAGE_MAX and not text.startswith(("<", "{")) else ""
+
     async def _get(self, endpoint: str, **params: Any) -> dict[str, Any]:
-        return await self._request("GET", endpoint, {"session_id": self._session_id, **params})
+        return await self._request(
+            "GET", endpoint, {"session_id": self._session_id or "", "2fa_key": self._two_factor_key, **params}
+        )
 
     async def _async_public_ip(self) -> str:
         """IP-ul public, ca IpRealService din aplicație (opțional: la eroare se trimite gol)."""
@@ -321,7 +369,12 @@ class EblocApiClient:
     # ─── Autentificare ───
 
     async def async_login(self) -> bool:
-        """Autentificare nouă. Returnează True dacă a reușit."""
+        """Autentificare nouă. Returnează True dacă a reușit.
+
+        La „ok_2fa" întoarce False: e-bloc.ro a trimis un cod pe email, iar autentificarea se
+        încheie cu async_verify_code(). Se apelează direct doar când utilizatorul e de față;
+        în fundal se folosește async_renew_session().
+        """
         params = {
             "key": API_KEY,
             "user": self._email,
@@ -342,17 +395,68 @@ class EblocApiClient:
             "google_id_token": "",
         }
         data = await self._request("GET", "AppLogin.php", params)
+        result = self.login_result = str(data.get("result"))
+        session_id = str(data.get("session_id") or "")
+        self._pending_session = None
+        self.reauth_required = False
 
-        if data.get("result") == "ok" and data.get("session_id"):
-            self._session_id = str(data["session_id"])
-            self._id_user = _to_int(data.get("id_user"))
+        if result == "ok" and session_id:
+            self._session_id = session_id
+            self._id_user = _to_int(data.get("id_user")) or self._id_user
+            self._two_factor = False
+            self._two_factor_key = str(data.get("2fa_key") or "")
+            self.last_error = ""
             _LOGGER.debug("Autentificare reușită.")
             return True
 
         self._session_id = None
-        motiv = _LOGIN_FAILURES.get(str(data.get("result")), describe_result(data))
+        self._two_factor_key = ""
+        self.reauth_required = result in _REAUTH_RESULTS
+        if result == "ok_2fa":
+            self._two_factor = True
+            self._pending_session = session_id or None
+            self._id_user = _to_int(data.get("id_user")) or self._id_user
+        motiv = _LOGIN_FAILURES.get(result, describe_result(data))
         # Debug, nu warning: motivul ajunge în eroarea afișată de Home Assistant (o singură dată)
         self.last_error = f"Autentificarea la e-bloc.ro a eșuat: {motiv}"
+        _LOGGER.debug("%s.", self.last_error)
+        return False
+
+    async def async_verify_code(self, code: str) -> dict[str, Any]:
+        """AppLogin2FA.php: codul primit pe email → 2fa_key. Se folosește după „ok_2fa".
+
+        result „ok" = autentificat; „nok" / „nologin" = cod greșit sau expirat.
+        """
+        if not self._pending_session:
+            return {"result": "INVALID", "error": "codul de verificare nu a fost cerut"}
+        data = await self._request(
+            "GET",
+            "AppLogin2FA.php",
+            {"session_id": self._pending_session, "2fa_cod": code, "app_version": APP_VERSION},
+        )
+        if data.get("result") == "ok":
+            self._session_id, self._pending_session = self._pending_session, None
+            self._two_factor_key = str(data.get("2fa_key") or "")
+            self.reauth_required = False
+            self.last_error = ""
+            _LOGGER.debug("Cod de verificare acceptat; autentificare reușită.")
+        return data
+
+    async def async_renew_session(self) -> bool:
+        """Reface sesiunea în fundal. True = sesiunea e valabilă, cererea se poate relua.
+
+        Un cont cu autentificare în doi pași nu se autentifică aici (ar primi un cod pe email la
+        fiecare încercare): se confirmă doar că sesiunea a expirat și se cere reautentificarea.
+        """
+        if not self._two_factor:
+            return await self.async_login()
+        if self._session_id and (await self._async_get_info()).get("result") != "nologin":
+            return True
+        self.reauth_required = True
+        self.last_error = (
+            "Sesiunea e-bloc.ro a expirat, iar contul folosește autentificarea în doi pași: "
+            "este necesar codul de verificare trimis pe email"
+        )
         _LOGGER.debug("%s.", self.last_error)
         return False
 
@@ -362,14 +466,16 @@ class EblocApiClient:
     async def async_refresh_account(self) -> bool:
         """Reîmprospătează contul: sesiunea, asociațiile, drepturile și apartamentele.
 
-        Ca aplicația: AppGetInfo cu sesiunea existentă; dacă a expirat, autentificare nouă.
+        Ca aplicația: AppGetInfo cu sesiunea existentă; dacă a expirat, autentificare nouă
+        (sau, la conturile cu autentificare în doi pași, reauth_required = True).
         """
-        if not self._session_id and not await self.async_login():
+        self.reauth_required = False
+        if not self._session_id and not await self.async_renew_session():
             return False
         info = await self._async_get_info()
         if info.get("result") == "nologin":
-            _LOGGER.debug("Sesiunea a expirat la citirea contului; se face o autentificare nouă.")
-            if not await self.async_login():
+            _LOGGER.debug("Sesiunea a expirat la citirea contului.")
+            if not await self.async_renew_session():
                 return False
             info = await self._async_get_info()
         if info.get("result") != "ok":
@@ -400,6 +506,9 @@ class EblocApiClient:
     def _apply_info(self, info: dict[str, Any]) -> None:
         """Asociațiile și drepturile din AppGetInfo."""
         self._get_info_data = info
+        # După codul de verificare, AppLogin poate lipsi de id_user; aplicația îl ia tot de aici.
+        # Un ID cunoscut nu se schimbă: identificatorii entităților depind de el.
+        self._id_user = self._id_user or _to_int(info.get("id_user")) or None
         self._associations = info.get("aInfoAsoc") or []
         self._access_by_asoc = {
             page: {
@@ -494,7 +603,7 @@ class EblocApiClient:
     async def async_get_wallet(self, id_asoc: Any, id_ap: Any) -> dict[str, Any]:
         """AppHomeGetWalletItems.php → sold, aItems.
 
-        Aplicația v9.12 nu mai folosește acest endpoint, dar serverul încă îl servește.
+        Aplicația nu mai folosește acest endpoint, dar serverul încă îl servește.
         """
         return await self._get("AppHomeGetWalletItems.php", id_asoc=id_asoc, id_ap=id_ap)
 
@@ -533,20 +642,28 @@ class EblocApiClient:
         return await self._with_relogin(
             lambda: self._request(
                 "POST", "AppContoareSetIndexes.php",
-                json_body={"session_id": self._session_id, "aIndex": a_index},
+                json_body={
+                    "session_id": self._session_id, "2fa_key": self._two_factor_key, "aIndex": a_index,
+                },
             )
         )
 
     async def _with_relogin(self, call) -> dict[str, Any]:
-        """O scriere; dacă sesiunea a expirat, autentificare nouă și o singură reîncercare.
+        """O scriere; dacă sesiunea a expirat, se reface și se reîncearcă o singură dată.
 
         `call` construiește cererea la fiecare apel, deci reîncercarea folosește sesiunea nouă.
         """
         result = await call()
         if result.get("result") == "nologin":
-            _LOGGER.debug("Sesiunea a expirat la trimiterea datelor; se face o autentificare nouă.")
-            if await self.async_login():
+            _LOGGER.debug("Sesiunea a expirat la trimiterea datelor.")
+            if await self.async_renew_session():
                 result = await call()
+            elif self.reauth_required:
+                return {
+                    "result": "REAUTH",
+                    "error": "sesiunea a expirat și contul trebuie reautentificat "
+                    "(Setări → Dispozitive și servicii → E-bloc România)",
+                }
         return result
 
     # ─── Utilitare ───
@@ -568,12 +685,24 @@ class EblocApiClient:
         return result
 
     def export_session(self) -> dict[str, Any] | None:
-        """Sesiunea curentă, pentru salvare în config entry."""
-        if not self._session_id:
+        """Sesiunea curentă, pentru salvare în config entry.
+
+        La un cont cu autentificare în doi pași se salvează și fără sesiune: după o repornire,
+        integrarea știe că nu are voie să se autentifice singură (ar trimite încă un cod).
+        """
+        if not self._session_id and not self._two_factor:
             return None
-        return {"session_id": self._session_id, "id_user": self._id_user, "timestamp": time.time()}
+        return {
+            "session_id": self._session_id,
+            "id_user": self._id_user,
+            "two_factor": self._two_factor,
+            "two_factor_key": self._two_factor_key,
+            "timestamp": time.time(),
+        }
 
     def inject_session(self, session_data: dict[str, Any]) -> None:
         """Folosește o sesiune salvată anterior (se verifică la prima actualizare)."""
         self._session_id = session_data.get("session_id") or None
         self._id_user = _to_int(session_data.get("id_user"))
+        self._two_factor = bool(session_data.get("two_factor"))
+        self._two_factor_key = str(session_data.get("two_factor_key") or "")

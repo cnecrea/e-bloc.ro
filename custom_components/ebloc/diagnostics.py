@@ -109,6 +109,8 @@ def _cont(coordinator, masca: _Masca) -> dict[str, Any]:
     info = api.get_info_data or {}
     return {
         "autentificat": api.is_authenticated,
+        "autentificare_in_doi_pasi": api.two_factor,
+        "reautentificare_necesara": api.reauth_required,
         "versiune_aplicatie_trimisa": APP_VERSION,
         "versiune_android_trimisa": OS_VERSION,
         "versiune_minima_server": info.get("min_version"),
@@ -298,7 +300,7 @@ def _entitati(hass: HomeAssistant, entry: ConfigEntry, masca: _Masca) -> dict[st
 # ══════════════════════════════════════════════
 
 class _Masca:
-    """Ascunde emailul, sesiunea și ID-ul utilizatorului din texte (titlu, erori, entity ID-uri)."""
+    """Ascunde emailul, sesiunea, cheia 2FA și ID-ul utilizatorului din texte (titlu, erori, entity ID-uri)."""
 
     def __init__(self, entry: ConfigEntry, api) -> None:
         session_data = entry.data.get("session_data") or {}
@@ -311,6 +313,9 @@ class _Masca:
             inlocuiri[email] = mascheaza_email(email)
         if session_id:
             inlocuiri[str(session_id)] = "***"
+        two_factor_key = (api.two_factor_key if api else "") or session_data.get("two_factor_key")
+        if two_factor_key:
+            inlocuiri[str(two_factor_key)] = "***"
         # ID-ul e numeric; un ID foarte scurt s-ar confunda cu alte numere din text
         if id_user and len(str(id_user)) >= 4:
             inlocuiri[str(id_user)] = "***"

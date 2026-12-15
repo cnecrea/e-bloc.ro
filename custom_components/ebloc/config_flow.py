@@ -1,28 +1,37 @@
 """
 ConfigFlow și OptionsFlow pentru integrarea E-bloc România.
 
-Utilizatorul introduce email + parolă, apoi se face autodiscovery automat.
-După login + autodiscovery, se creează entry-ul cu datele descoperite.
-OptionsFlow permite activarea licenței.
+Utilizatorul introduce email + parolă. Dacă e-bloc.ro cere autentificarea în doi pași, urmează
+formularul pentru codul trimis pe email. Apoi se descoperă automat asociațiile și apartamentele.
+
+  - adăugare:         user → (two_factor) → intrarea nouă
+  - reautentificare:  reauth_confirm → (two_factor) → sesiunea nouă, aceeași intrare
+  - reconfigurare:    reconfigure (OptionsFlow) → (two_factor) → datele noi, aceeași intrare
+
+OptionsFlow permite și activarea licenței.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 from typing import Any
 
 import voluptuous as vol
 
 from homeassistant import config_entries
-from homeassistant.config_entries import ConfigEntryState, ConfigFlowResult
-from homeassistant.core import callback
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigFlowResult
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers import selector
 
+from .api import CREDENTIAL_FAILURES, EblocApiClient, describe_result
 from .const import (
+    CONF_CODE,
     CONF_EMAIL,
     CONF_LICENSE_KEY,
     CONF_PASSWORD,
+    CONF_RESEND,
     CONF_UPDATE_INTERVAL,
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
@@ -31,9 +40,137 @@ from .const import (
     MAX_UPDATE_INTERVAL,
     MIN_UPDATE_INTERVAL,
 )
-from .api import EblocApiClient
 
 _LOGGER = logging.getLogger(__name__)
+
+
+_INTERVAL = vol.All(int, vol.Range(min=MIN_UPDATE_INTERVAL, max=MAX_UPDATE_INTERVAL))
+
+
+def _async_update_entry(
+    hass: HomeAssistant, entry: ConfigEntry, data: dict[str, Any], title: str, unique_id: str
+) -> None:
+    """Salvează datele noi ale contului și reîncarcă intrarea o singură dată.
+
+    Listener-ul intrării reîncarcă integrarea doar dacă rulează și dacă s-a schimbat altceva
+    decât sesiunea (vezi _config_signature); în celelalte cazuri reîncărcarea se cere aici.
+    """
+    from . import _config_signature
+
+    inainte = _config_signature(entry)
+    hass.config_entries.async_update_entry(entry, data=data, title=title, unique_id=unique_id)
+    if entry.state is not ConfigEntryState.LOADED or _config_signature(entry) == inainte:
+        hass.config_entries.async_schedule_reload(entry.entry_id)
+
+
+# ------------------------------------------------------------------
+# Autentificarea, comună tuturor fluxurilor
+# ------------------------------------------------------------------
+
+
+class _LoginFlow:
+    """Email + parolă → (codul trimis pe email) → asociații și apartamente.
+
+    Fiecare flux pornește cu _async_login() și încheie în _async_finish().
+    """
+
+    hass: HomeAssistant
+    _api: EblocApiClient
+    _email: str = ""
+    _password: str = ""
+    _update_interval: int = DEFAULT_UPDATE_INTERVAL
+    # ID-ul contului deja configurat: identificatorii entităților depind de el
+    _id_user: int | None = None
+
+    async def _async_finish(self) -> ConfigFlowResult:
+        """Contul a fost citit: creează sau actualizează intrarea."""
+        raise NotImplementedError
+
+    async def _async_login(self, errors: dict[str, str]) -> ConfigFlowResult | None:
+        """Autentificare. None = a eșuat, iar motivul e în `errors`."""
+        self._api = EblocApiClient(async_get_clientsession(self.hass), self._email, self._password)
+        self._api.inject_session({"id_user": self._id_user})
+        if await self._api.async_login():
+            return await self._async_discover(errors)
+        if self._api.login_result == "ok_2fa":
+            return await self.async_step_two_factor()
+        errors["base"] = "auth_failed" if self._api.login_result in CREDENTIAL_FAILURES else "cannot_connect"
+        _LOGGER.warning("%s.", self._api.last_error)
+        return None
+
+    async def _async_discover(self, errors: dict[str, str]) -> ConfigFlowResult | None:
+        """Asociațiile și apartamentele contului autentificat."""
+        if not await self._api.async_autodiscover():
+            # Motivul e deja în log (api.async_autodiscover)
+            errors["base"] = "autodiscover_failed"
+            return None
+        if not self._api.get_all_apartments():
+            errors["base"] = "no_apartments"
+            _LOGGER.warning("Autentificarea a reușit, dar contul nu are niciun apartament disponibil.")
+            return None
+        return await self._async_finish()
+
+    async def async_step_two_factor(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Codul de verificare trimis de e-bloc.ro pe email."""
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            code = "".join(user_input.get(CONF_CODE, "").split())
+            if self._api.is_authenticated:
+                # Codul a fost deja acceptat; a eșuat doar citirea contului
+                if result := await self._async_discover(errors):
+                    return result
+            elif user_input.get(CONF_RESEND):
+                # e-bloc.ro trimite un cod nou la fiecare autentificare
+                if await self._api.async_login():
+                    if result := await self._async_discover(errors):
+                        return result
+                elif self._api.login_result != "ok_2fa":
+                    errors["base"] = "cannot_connect"
+                    _LOGGER.warning("Codul nu a fost retrimis: %s.", self._api.last_error)
+            elif not code:
+                errors[CONF_CODE] = "code_empty"
+            else:
+                raspuns = await self._api.async_verify_code(code)
+                if raspuns.get("result") == "ok":
+                    if result := await self._async_discover(errors):
+                        return result
+                elif raspuns.get("result") in ("nok", "nologin"):
+                    errors[CONF_CODE] = "code_invalid"
+                else:
+                    errors["base"] = "cannot_connect"
+                    _LOGGER.warning("Codul nu a putut fi verificat: %s.", describe_result(raspuns))
+
+        return self.async_show_form(
+            step_id="two_factor",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_CODE): selector.TextSelector(
+                        selector.TextSelectorConfig(autocomplete="one-time-code")
+                    ),
+                    vol.Optional(CONF_RESEND, default=False): selector.BooleanSelector(),
+                }
+            ),
+            errors=errors,
+            description_placeholders={"email": self._email},
+        )
+
+    def _entry_data(self) -> dict[str, Any]:
+        """Datele intrării: contul, sesiunea și ce s-a descoperit."""
+        return {
+            CONF_EMAIL: self._email,
+            CONF_PASSWORD: self._password,
+            CONF_UPDATE_INTERVAL: self._update_interval,
+            "session_data": self._api.export_session(),
+            "associations": [
+                {"id": a.get("id"), "nume": a.get("nume", "")} for a in self._api.associations
+            ],
+            "apartments": {str(k): v for k, v in self._api.apartments.items()},
+            "access_rights": self._api.access_rights,
+            "home_ap_data": {str(k): v for k, v in self._api.home_ap_data.items()},
+        }
 
 
 # ------------------------------------------------------------------
@@ -41,16 +178,10 @@ _LOGGER = logging.getLogger(__name__)
 # ------------------------------------------------------------------
 
 
-class EblocConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
-    """ConfigFlow — autentificare + autodiscovery."""
+class EblocConfigFlow(_LoginFlow, config_entries.ConfigFlow, domain=DOMAIN):
+    """Adăugarea contului și reautentificarea."""
 
     VERSION = 1
-
-    def __init__(self) -> None:
-        """Inițializează flow-ul."""
-        self._email: str = ""
-        self._password: str = ""
-        self._api: EblocApiClient | None = None
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -61,71 +192,67 @@ class EblocConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             self._email = user_input[CONF_EMAIL]
             self._password = user_input[CONF_PASSWORD]
+            self._update_interval = user_input.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
 
             await self.async_set_unique_id(self._email.lower())
             self._abort_if_unique_id_configured()
 
-            session = async_get_clientsession(self.hass)
-            self._api = EblocApiClient(session, self._email, self._password)
-
-            # Login
-            if await self._api.async_login():
-                # Autodiscovery
-                if await self._api.async_autodiscover():
-                    apartments = self._api.get_all_apartments()
-                    if apartments:
-                        # Salvăm session-ul și datele descoperite
-                        session_data = self._api.export_session()
-                        update_interval = user_input.get(
-                            CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL
-                        )
-                        return self.async_create_entry(
-                            title=f"E-bloc ({self._email})",
-                            data={
-                                CONF_EMAIL: self._email,
-                                CONF_PASSWORD: self._password,
-                                CONF_UPDATE_INTERVAL: update_interval,
-                                "session_data": session_data,
-                                "associations": [
-                                    {"id": a.get("id"), "nume": a.get("nume", "")}
-                                    for a in self._api.associations
-                                ],
-                                "apartments": {
-                                    str(k): v
-                                    for k, v in self._api.apartments.items()
-                                },
-                                "access_rights": self._api.access_rights,
-                                "home_ap_data": {
-                                    str(k): v
-                                    for k, v in self._api.home_ap_data.items()
-                                },
-                            },
-                        )
-                    else:
-                        errors["base"] = "no_apartments"
-                        _LOGGER.warning(
-                            "Autentificarea a reușit, dar contul nu are niciun apartament disponibil."
-                        )
-                else:
-                    # Motivul e deja în log (api.async_autodiscover)
-                    errors["base"] = "autodiscover_failed"
-            else:
-                errors["base"] = "auth_failed"
+            if result := await self._async_login(errors):
+                return result
 
         schema = vol.Schema(
             {
                 vol.Required(CONF_EMAIL): str,
                 vol.Required(CONF_PASSWORD): str,
-                vol.Optional(
-                    CONF_UPDATE_INTERVAL,
-                    default=DEFAULT_UPDATE_INTERVAL,
-                ): vol.All(int, vol.Range(min=MIN_UPDATE_INTERVAL, max=MAX_UPDATE_INTERVAL)),
+                vol.Optional(CONF_UPDATE_INTERVAL, default=DEFAULT_UPDATE_INTERVAL): _INTERVAL,
             }
         )
 
         return self.async_show_form(
             step_id="user", data_schema=schema, errors=errors
         )
+
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        """Sesiunea a expirat sau e-bloc.ro a respins parola."""
+        self._email = entry_data[CONF_EMAIL]
+        self._update_interval = entry_data.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
+        self._id_user = (entry_data.get("session_data") or {}).get("id_user")
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Autentificare nouă la același cont. Parola se completează doar dacă s-a schimbat."""
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            self._password = user_input.get(CONF_PASSWORD) or self._get_reauth_entry().data[CONF_PASSWORD]
+            if result := await self._async_login(errors):
+                return result
+
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema(
+                {
+                    vol.Optional(CONF_PASSWORD): selector.TextSelector(
+                        selector.TextSelectorConfig(
+                            type=selector.TextSelectorType.PASSWORD, autocomplete="current-password"
+                        )
+                    )
+                }
+            ),
+            errors=errors,
+            description_placeholders={"email": self._email},
+        )
+
+    async def _async_finish(self) -> ConfigFlowResult:
+        if self.source != config_entries.SOURCE_REAUTH:
+            return self.async_create_entry(title=f"E-bloc ({self._email})", data=self._entry_data())
+        entry = self._get_reauth_entry()
+        _async_update_entry(
+            self.hass, entry, {**entry.data, **self._entry_data()}, entry.title, entry.unique_id
+        )
+        return self.async_abort(reason="reauth_successful")
 
     @staticmethod
     @callback
@@ -204,7 +331,7 @@ def _status_licenta(mgr, is_ro: bool) -> str:
     return "\n".join([stare, "", obtine])
 
 
-class EblocOptionsFlow(config_entries.OptionsFlow):
+class EblocOptionsFlow(_LoginFlow, config_entries.OptionsFlow):
     """OptionsFlow — licență + reconfigurare."""
 
     async def async_step_init(
@@ -297,62 +424,22 @@ class EblocOptionsFlow(config_entries.OptionsFlow):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            email = user_input[CONF_EMAIL]
-            password = user_input[CONF_PASSWORD]
+            self._email = user_input[CONF_EMAIL]
+            self._password = user_input[CONF_PASSWORD]
+            self._update_interval = user_input.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL)
 
-            session = async_get_clientsession(self.hass)
-            api = EblocApiClient(session, email, password)
+            current = self.config_entry.data
+            same_account = self._email.lower() == current.get(CONF_EMAIL, "").lower()
+            self._id_user = (current.get("session_data") or {}).get("id_user") if same_account else None
 
             conflict = any(
-                e.entry_id != self.config_entry.entry_id and e.unique_id == email.lower()
+                e.entry_id != self.config_entry.entry_id and e.unique_id == self._email.lower()
                 for e in self.hass.config_entries.async_entries(DOMAIN)
             )
             if conflict:
                 errors["base"] = "already_configured"
-            elif await api.async_login():
-                if await api.async_autodiscover():
-                    update_interval = user_input.get(
-                        CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL
-                    )
-                    new_data = dict(self.config_entry.data)
-                    new_data[CONF_EMAIL] = email
-                    new_data[CONF_PASSWORD] = password
-                    new_data[CONF_UPDATE_INTERVAL] = update_interval
-                    new_data["session_data"] = api.export_session()
-                    new_data["associations"] = [
-                        {"id": a.get("id"), "nume": a.get("nume", "")}
-                        for a in api.associations
-                    ]
-                    new_data["apartments"] = {
-                        str(k): v for k, v in api.apartments.items()
-                    }
-                    new_data["access_rights"] = api.access_rights
-                    new_data["home_ap_data"] = {
-                        str(k): v for k, v in api.home_ap_data.items()
-                    }
-
-                    # Listener-ul de update reîncarcă intrarea o singură dată
-                    # (înainte: update + reload explicit + create_entry = 3 reload-uri).
-                    self.hass.config_entries.async_update_entry(
-                        self.config_entry,
-                        data=new_data,
-                        title=f"E-bloc ({email})",
-                        unique_id=email.lower(),
-                    )
-                    if self.config_entry.state in (
-                        ConfigEntryState.SETUP_RETRY,
-                        ConfigEntryState.SETUP_ERROR,
-                    ):
-                        # Intrarea nu rulează → listener-ul de update nu e activ;
-                        # reîncercăm imediat cu noile date.
-                        self.hass.config_entries.async_schedule_reload(
-                            self.config_entry.entry_id
-                        )
-                    return self.async_create_entry(data=dict(self.config_entry.options))
-                else:
-                    errors["base"] = "autodiscover_failed"
-            else:
-                errors["base"] = "auth_failed"
+            elif result := await self._async_login(errors):
+                return result
 
         current = self.config_entry.data
 
@@ -367,10 +454,20 @@ class EblocOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(
                     CONF_UPDATE_INTERVAL,
                     default=current.get(CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL),
-                ): vol.All(int, vol.Range(min=MIN_UPDATE_INTERVAL, max=MAX_UPDATE_INTERVAL)),
+                ): _INTERVAL,
             }
         )
 
         return self.async_show_form(
             step_id="reconfigure", data_schema=schema, errors=errors
         )
+
+    async def _async_finish(self) -> ConfigFlowResult:
+        _async_update_entry(
+            self.hass,
+            self.config_entry,
+            {**self.config_entry.data, **self._entry_data()},
+            f"E-bloc ({self._email})",
+            self._email.lower(),
+        )
+        return self.async_create_entry(data=dict(self.config_entry.options))
