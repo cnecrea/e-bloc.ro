@@ -14,6 +14,7 @@ Integrare custom pentru [Home Assistant](https://www.home-assistant.io/) care ad
 ## Caracteristici principale
 
 - **Autodiscovery complet** — asociațiile, apartamentele și contoarele sunt descoperite automat la autentificare.
+- **Autentificare în doi pași** — conturile care o folosesc se conectează cu codul de verificare trimis de e-bloc.ro pe email.
 - **10 tipuri de senzori** cu atribute detaliate în limba română.
 - **Trimitere indecși** direct din Home Assistant (number selector + buton), cu fallback pe ultimul index valid.
 - **Trimitere nr. persoane** direct din Home Assistant, cu fallback pe ultima valoare declarată.
@@ -426,9 +427,9 @@ Consultă **[DEBUG.md](DEBUG.md)** pentru ghidul de depanare.
 ```
 custom_components/ebloc/
 ├── __init__.py          # Inițializare integrare + lifecycle licență
-├── api.py               # Client API e-bloc.ro (REST, 14 endpoint-uri)
+├── api.py               # Client API e-bloc.ro (REST), inclusiv autentificarea în doi pași
 ├── button.py            # Butoane (trimite index, trimite nr. persoane)
-├── config_flow.py       # ConfigFlow + OptionsFlow (reconfigurare, licență)
+├── config_flow.py       # ConfigFlow (adăugare, cod pe email, reautentificare) + OptionsFlow (reconfigurare, licență)
 ├── const.py             # Constante (URL-uri, intervale, sentinel values)
 ├── coordinator.py       # DataUpdateCoordinator (fetch paralel, luna corectă contoare)
 ├── diagnostics.py       # Export diagnosticare (date mascate)

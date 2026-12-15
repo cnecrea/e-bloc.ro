@@ -9,15 +9,40 @@
           "password": "Password",
           "update_interval": "Update interval (seconds, min 43200 = 12h)"
         }
+      },
+      "two_factor": {
+        "title": "Verification code",
+        "description": "e-bloc.ro sent a verification code to {email}. Enter the code from the most recent email.",
+        "data": {
+          "code": "Verification code",
+          "resend": "Send a new code"
+        },
+        "data_description": {
+          "resend": "Select this if you did not receive the code or if it has expired, then use the code from the new email."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Reauthenticate E-bloc",
+        "description": "The session for {email} has expired or the password is no longer accepted, so updates have stopped. If you use two-step authentication, e-bloc.ro will send a verification code by email.",
+        "data": {
+          "password": "Password"
+        },
+        "data_description": {
+          "password": "Leave empty if the password has not changed."
+        }
       }
     },
     "error": {
       "auth_failed": "Authentication failed. Check your email and password.",
       "autodiscover_failed": "Could not discover associations. Try again.",
-      "no_apartments": "No apartments found for this account."
+      "no_apartments": "No apartments found for this account.",
+      "cannot_connect": "e-bloc.ro could not complete the request. Try again in a few minutes; the reason is in the Home Assistant log.",
+      "code_empty": "Enter the verification code you received by email.",
+      "code_invalid": "The verification code is wrong or has expired."
     },
     "abort": {
-      "already_configured": "This account is already configured."
+      "already_configured": "This account is already configured.",
+      "reauth_successful": "Reauthentication was successful."
     }
   },
   "issues": {
@@ -56,6 +81,17 @@
           "password": "Password",
           "update_interval": "Update interval (seconds)"
         }
+      },
+      "two_factor": {
+        "title": "Verification code",
+        "description": "e-bloc.ro sent a verification code to {email}. Enter the code from the most recent email.",
+        "data": {
+          "code": "Verification code",
+          "resend": "Send a new code"
+        },
+        "data_description": {
+          "resend": "Select this if you did not receive the code or if it has expired, then use the code from the new email."
+        }
       }
     },
     "error": {
@@ -68,7 +104,11 @@
       "license_fingerprint_mismatch": "Activation could not be confirmed for this instance. Try again; if the message repeats, use the “License problem” form.",
       "license_network_error": "The license server cannot be reached. Check that Home Assistant has internet access and try again.",
       "license_server_error": "The license server could not check the key right now. Try again in a few minutes.",
-      "already_configured": "This e-bloc account is already configured."
+      "already_configured": "This e-bloc account is already configured.",
+      "cannot_connect": "e-bloc.ro could not complete the request. Try again in a few minutes; the reason is in the Home Assistant log.",
+      "code_empty": "Enter the verification code you received by email.",
+      "code_invalid": "The verification code is wrong or has expired.",
+      "no_apartments": "No apartments found for this account."
     }
   }
 }

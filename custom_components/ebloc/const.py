@@ -10,12 +10,12 @@ DOMAIN: Final = "ebloc"
 PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BUTTON, Platform.NUMBER]
 
 # ── API e-bloc.ro ──────────────────────────────────────────
-# Valorile trimise de aplicația Android e-bloc.ro v9.12 (verificate în APK-ul decompilat).
+# Valorile trimise de aplicația Android e-bloc.ro v9.38 (verificate în APK-ul decompilat).
 BASE_URL: Final = "https://www.e-bloc.ro/ajax"
 READ_URL: Final = "https://read.e-bloc.ro/ajax"
 PUBLIC_IP_URL: Final = "https://upload.xisoft.net/XiGetRealIp.php"
 API_KEY: Final = "58126855-ef70-4548-a35e-eca020c24570"
-APP_VERSION: Final = "9.12"  # serverul cere minimum 8.96 (min_version din AppGetInfo)
+APP_VERSION: Final = "9.38"  # serverul cere minimum 8.96 (min_version din AppGetInfo)
 OS_VERSION: Final = "34"  # aplicația trimite nivelul API Android (Android 14 = 34)
 DEVICE_BRAND: Final = "samsung"
 DEVICE_MODEL: Final = "SM-S928B"
@@ -72,6 +72,9 @@ PAGE_LABELS: Final = {
 CONF_EMAIL: Final = "email"
 CONF_PASSWORD: Final = "password"
 CONF_LICENSE_KEY: Final = "license_key"
+# Câmpurile pasului cu codul de verificare (nu se salvează)
+CONF_CODE: Final = "code"
+CONF_RESEND: Final = "resend"
 
 # ── Licențiere ─────────────────────────────────────────────
 LICENSE_DATA_KEY: Final = "ebloc_license_manager"

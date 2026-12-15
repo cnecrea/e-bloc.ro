@@ -63,7 +63,20 @@ Prefixul tuturor mesajelor este `[Ebloc:*]`, deci poți filtra cu:
 **Soluție**:
 1. Verifică că poți face login în aplicația mobilă e-bloc.ro cu aceleași credențiale.
 2. Verifică logurile pentru detalii: caută `[Ebloc:API]` și `async_login`.
-3. Dacă serverul nu răspunde, încearcă mai târziu.
+3. Dacă serverul nu răspunde, încearcă mai târziu (formularul afișează `cannot_connect`, nu `auth_failed`).
+
+### 2.1.1 Codul de verificare (autentificarea în doi pași)
+
+**Simptom**: după email și parolă, formularul cere un cod sau apare o notificare de reautentificare.
+
+**Cauza**: contul folosește autentificarea în doi pași. e-bloc.ro trimite câte un cod pe email la **fiecare** autentificare, de aceea integrarea nu se reconectează singură: când sesiunea expiră, actualizările se opresc, iar Home Assistant cere reautentificarea.
+
+**Soluție**:
+1. Deschide notificarea sau **Settings → Devices & Services → E-bloc România** și apasă **Submit** (completează parola doar dacă s-a schimbat).
+2. Introdu codul din cel mai recent email. Un cod mai vechi este respins (`code_invalid`).
+3. Dacă emailul nu ajunge, verifică folderul Spam, apoi bifează **Trimite un cod nou**.
+
+Entitățile, istoricul și automatizările rămân neschimbate.
 
 ### 2.2 „Autodiscovery eșuat"
 
@@ -144,7 +157,7 @@ Integrarea calculează luna dinamic la fiecare apăsare a butonului. Dacă probl
 
 **Soluție**:
 1. Verifică logurile: `[Ebloc:Coordinator]` și `[Ebloc:API]`.
-2. Dacă e problemă de sesiune, integrarea încearcă re-autentificarea automat.
+2. Dacă e problemă de sesiune, integrarea încearcă re-autentificarea automat. La conturile cu autentificare în doi pași apare în schimb cererea de reautentificare (vezi 2.1.1).
 3. Dacă serverul e-bloc.ro e down, așteaptă — coordinatorul va reîncerca la următorul interval.
 
 ### 2.8 Licență invalidă

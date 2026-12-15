@@ -11,6 +11,10 @@ La fiecare actualizare:
        AppIstoricPlatiGetPlati; cu pagina „home": AppHomeGetNrPers, AppHomeGetWalletItems
   4. AppSettingsGetCard (la nivel de cont)
 
+La un cont cu autentificare în doi pași, o sesiune expirată nu se reface în fundal (fiecare
+autentificare trimite un cod pe email): actualizările se opresc, iar Home Assistant pornește
+reautentificarea. La fel când e-bloc.ro respinge parola.
+
 O sursă care nu răspunde nu golește senzorii: se păstrează valoarea de la actualizarea
 anterioară, iar problema apare în avertismentul de la finalul actualizării.
 
@@ -19,8 +23,8 @@ Logging (convenția din logfmt.py):
            actualizare sau când starea unei surse se schimbă
   INFO     conectarea inițială; asociații, apartamente sau drepturi apărute ori retrase
   WARNING  sursele indisponibile ale unei actualizări, într-un singur mesaj
-  ERROR    actualizarea eșuată (UpdateFailed, logată de Home Assistant); erorile neprevăzute
-           cu traceback
+  ERROR    actualizarea eșuată sau reautentificarea necesară (UpdateFailed, ConfigEntryAuthFailed,
+           logate de Home Assistant); erorile neprevăzute cu traceback
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -88,6 +93,7 @@ class EblocCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         super().__init__(
             hass,
             _LOGGER,
+            config_entry=config_entry,
             name=f"E-bloc România ({mascheaza_email(config_entry.data.get('email', ''))})",
             update_interval=timedelta(seconds=update_interval_seconds),
         )
@@ -134,6 +140,7 @@ class EblocCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         try:
             api = self.api_client
             if not await api.async_refresh_account():
+                self._raise_if_reauth_required()
                 raise UpdateFailed(f"{api.last_error or 'Datele contului e-bloc.ro nu au putut fi citite'}.")
             for _sursa, id_asoc, motiv in api.account_problems:
                 self._failures.append(("apartamente", f"asociația {id_asoc}", motiv, False))
@@ -156,6 +163,7 @@ class EblocCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 (self.data or {}).get("carduri"), "cont",
             )
 
+            self._raise_if_reauth_required()
             self._persist_session()
             durata = time.monotonic() - start
             stats = api.stats
@@ -190,11 +198,22 @@ class EblocCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "get_info": api.get_info_data,
             }
 
-        except UpdateFailed:
+        except (UpdateFailed, ConfigEntryAuthFailed):
             raise
         except Exception as err:
             _LOGGER.exception("Actualizarea #%d a eșuat din cauza unei erori neprevăzute.", nr)
             raise UpdateFailed(f"Eroare neprevăzută: {type(err).__name__}: {err}") from err
+
+    def _raise_if_reauth_required(self) -> None:
+        """Sesiunea nu poate fi refăcută fără utilizator → Home Assistant cere reautentificarea.
+
+        Starea se salvează întâi: după o repornire, un cont cu autentificare în doi pași nu mai
+        încearcă o autentificare în fundal, care ar trimite încă un cod pe email.
+        """
+        if not self.api_client.reauth_required:
+            return
+        self._persist_session()
+        raise ConfigEntryAuthFailed(f"{self.api_client.last_error}.")
 
     async def _async_update_association(
         self,
@@ -319,8 +338,8 @@ class EblocCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return data, status
 
     async def _fetch(self, call) -> dict[str, Any]:
-        """O solicitare; la „nologin" (sesiune expirată în timpul actualizării) o singură
-        autentificare nouă pe actualizare, apoi solicitarea se reia."""
+        """O solicitare; la „nologin" (sesiune expirată în timpul actualizării) sesiunea se reface
+        o singură dată pe actualizare, apoi solicitarea se reia."""
         session_before = self.api_client.session_id
         data = await call()
         if data.get("result") != "nologin":
@@ -330,8 +349,8 @@ class EblocCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if self._relogin_done:
                     return data
                 self._relogin_done = True
-                _LOGGER.debug("Sesiunea a expirat în timpul actualizării; se face o autentificare nouă.")
-                if not await self.api_client.async_login():
+                _LOGGER.debug("Sesiunea a expirat în timpul actualizării.")
+                if not await self.api_client.async_renew_session():
                     return data
         return await call()
 
@@ -417,11 +436,12 @@ class EblocCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not session_data or self._config_entry is None:
             return
         current = dict(self._config_entry.data)
-        if (current.get("session_data") or {}).get("session_id") == session_data["session_id"]:
+        saved = current.get("session_data") or {}
+        if all(saved.get(k) == v for k, v in session_data.items() if k != "timestamp"):
             return
         current["session_data"] = session_data
         self.hass.config_entries.async_update_entry(self._config_entry, data=current)
-        _LOGGER.debug("Sesiune nouă salvată în configurația intrării.")
+        _LOGGER.debug("Sesiunea a fost salvată în configurația intrării.")
 
 
 def _pages_text(pagini: list[str]) -> str:
