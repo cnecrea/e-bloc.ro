@@ -8015,6 +8015,44 @@
           "vizitatori_unici": 1
         }
       ]
+    },
+    "2026-12-24": {
+      "stars": 26,
+      "forks": 5,
+      "watchers": 2,
+      "open_issues": 0,
+      "referrers": [
+        {
+          "sursa": "github.com",
+          "vizite": 18,
+          "vizitatori_unici": 16
+        },
+        {
+          "sursa": "Google",
+          "vizite": 8,
+          "vizitatori_unici": 7
+        },
+        {
+          "sursa": "facebook.com",
+          "vizite": 6,
+          "vizitatori_unici": 5
+        },
+        {
+          "sursa": "lm.facebook.com",
+          "vizite": 2,
+          "vizitatori_unici": 2
+        },
+        {
+          "sursa": "hubinteligent.org",
+          "vizite": 1,
+          "vizitatori_unici": 1
+        },
+        {
+          "sursa": "l.facebook.com",
+          "vizite": 1,
+          "vizitatori_unici": 1
+        }
+      ]
     }
   },
   "releases": {
@@ -8034,5 +8072,5 @@
     "1.1.0": 7,
     "1.0.0": 7
   },
-  "ultima_actualizare": "2026-12-23T13:30:05Z"
+  "ultima_actualizare": "2026-12-24T13:37:58Z"
 }
